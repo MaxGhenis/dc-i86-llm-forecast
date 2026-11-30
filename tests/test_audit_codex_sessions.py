@@ -1955,6 +1955,23 @@ def test_a_session_in_the_work_directory_in_capitals_is_flagged(area):
                                "work directory but is another"]
 
 
+def test_a_session_in_a_normalized_descendant_is_flagged(area):
+    lanes, run, workdir = area
+    add_parent(lanes, workdir, spawned=())
+    parent, label = workdir.rsplit("/", 1)
+    write_log(lanes, "rollout-MOCK-other-attempt.jsonl",
+              root_meta(f"{parent}/./{label}/child", EARLIER), items=[search("MOCK other attempt")])
+    report = acs.audit_run(run, lanes)
+    assert not report["passed"]
+    assert any("a path that names the work directory but is another" in flag for flag in report["flags"])
+
+
+def test_normalizing_a_noncanonical_work_directory_does_not_claim_siblings(tmp_path):
+    workdir = "/MOCK/."
+    log = write_log(tmp_path, "rollout-MOCK-sibling.jsonl", root_meta(workdir + "-other"))
+    assert acs.find_threads([log], workdir) == ({}, [])
+
+
 @pytest.mark.parametrize("kind, why", [
     ("a folder", "not a regular file"), ("a pipe", "not a regular file"), ("a link to nothing", "not a regular file"),
     ("a link in a loop", "not a regular file"),
@@ -2354,6 +2371,18 @@ def test_the_kept_attempts_are_final(area, monkeypatch):
     monkeypatch.setattr(acs, "subfleet_record", lambda job: changed)
     with pytest.raises(SystemExit, match="the kept copy is final"):
         acs.audit_run(run, lanes)
+
+
+@pytest.mark.parametrize("field, value", [("job", "MOCK malformed job"), ("attempts", ["MOCK malformed attempt"])])
+def test_a_malformed_subfleet_record_is_rejected_before_it_is_kept(area, monkeypatch, field, value):
+    lanes, run, workdir = area
+    attempt = f"{JOB}/a1"
+    record = with_record(monkeypatch, run, [(attempt, PARENT, "succeeded")], accepted=attempt, collected=attempt)
+    record[field] = record["attempts"] + value if field == "attempts" else value
+    add_parent(lanes, workdir, spawned=())
+    with pytest.raises(SystemExit, match="subfleet returned an unreadable record of attempts"):
+        acs.audit_run(run, lanes)
+    assert not (run / "codex-sessions" / "attempts.json").exists()
 
 
 @pytest.mark.parametrize("case, flag", [

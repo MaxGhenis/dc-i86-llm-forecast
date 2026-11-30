@@ -272,6 +272,56 @@ def test_hashing_without_a_stamp_drops_the_old_proof(tmp_path, monkeypatch):
     assert (prereg / "2026-01-01-MOCK" / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
 
 
+@pytest.mark.parametrize("no_stamp", [True, False])
+def test_an_unchanged_manifest_keeps_its_proof(tmp_path, monkeypatch, no_stamp):
+    prereg = area(tmp_path, monkeypatch, dated=False)
+    proof = prereg / "SHA256SUMS.ots"
+    proof.unlink()
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=True)) == 0
+    proof.write_bytes(b"MOCK PROOF")
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("the manifest is already stamped"))
+    manifest = (prereg / "SHA256SUMS").read_bytes()
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=no_stamp)) == 0
+    assert proof.read_bytes() == b"MOCK PROOF"
+    assert (prereg / "SHA256SUMS").read_bytes() == manifest
+
+
+@pytest.mark.parametrize("entry", ["undated", "folder link", "manifest link", "proof link"])
+def test_a_proof_archive_needs_a_dated_folder_and_regular_copies(tmp_path, monkeypatch, entry):
+    prereg = area(tmp_path, monkeypatch)
+    archive = prereg / "2026-01-01-MOCK"
+    if entry == "undated":
+        archive.rename(prereg / "MOCK")
+    elif entry == "folder link":
+        outside = archive.rename(tmp_path / "MOCK-outside")
+        archive.symlink_to(outside)
+    else:
+        name = "SHA256SUMS" if entry == "manifest link" else "SHA256SUMS.ots"
+        outside = (archive / name).rename(tmp_path / name)
+        (archive / name).symlink_to(outside)
+    with pytest.raises(SystemExit, match="in no dated folder"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=True))
+    assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
+    assert (prereg / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
+
+
+def test_prereg_cannot_replace_a_manifest_if_removing_its_old_proof_fails(tmp_path, monkeypatch):
+    prereg = area(tmp_path, monkeypatch)
+    proof = prereg / "SHA256SUMS.ots"
+    unlink = type(proof).unlink
+
+    def refuse_old_proof(path, *args, **kwargs):
+        if path == proof:
+            raise PermissionError("MOCK cannot remove proof")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(proof), "unlink", refuse_old_proof)
+    with pytest.raises(PermissionError, match="MOCK cannot remove proof"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=True))
+    assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
+    assert proof.read_text() == "MOCK OLD PROOF\n"
+
+
 @pytest.mark.parametrize("folder", [None, "MOCK OTHER PROOF\n", "MOCK OLD PROOF\n"])
 def test_a_proof_no_dated_folder_keeps_stops_prereg(tmp_path, monkeypatch, folder):
     """Review finding 11: without a dated copy of the proof and of the manifest it stamps, byte for

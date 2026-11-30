@@ -369,6 +369,8 @@ def find_threads(paths: list[Path], workdir: str) -> tuple[dict[str, dict], list
     for byte is the same log."""
     found: dict[str, dict] = {}
     problems: list[str] = []
+    normalized_workdir = _normalized(workdir)
+    workdir_prefix = workdir.casefold() + "/" if workdir == normalized_workdir and workdir != "/" else None
     for path in paths:
         try:
             problem = None if stat.S_ISREG(os.stat(path).st_mode) else "not a regular file"  # a pipe would block
@@ -401,8 +403,10 @@ def find_threads(paths: list[Path], workdir: str) -> tuple[dict[str, dict], list
             if named:
                 problems.append(f"{path.name}: it names the work directory, but its first line {problem}")
             continue
-        if _normalized(cwd) != _normalized(workdir):
-            if _names_directory(cwd, workdir):
+        normalized_cwd = _normalized(cwd)
+        if normalized_cwd != normalized_workdir:
+            if (_names_directory(cwd, workdir)
+                    or (workdir_prefix is not None and normalized_cwd.casefold().startswith(workdir_prefix))):
                 problems.append(f"{path.name}: a session in {cwd[:200]}, a path that names the work directory "
                                 "but is another")
             continue
@@ -539,9 +543,12 @@ def attempts(run_dir: Path, meta: dict) -> dict | None:
     job = meta.get("job_id")
     info = subfleet_record(job) if job and isinstance(job, str) else None
     fresh = None
-    if isinstance(info, dict) and isinstance(info.get("attempts"), list):
-        fresh = {"job_id": job, "accepted_attempt_id": (info.get("job") or {}).get("accepted_attempt_id"),
-                 "attempts": [{k: a.get(k) for k in ATTEMPT_FIELDS} for a in info["attempts"] if isinstance(a, dict)]}
+    if info is not None:
+        if not (isinstance(info, dict) and isinstance(info.get("job"), dict)
+                and isinstance(info.get("attempts"), list) and all(isinstance(a, dict) for a in info["attempts"])):
+            raise SystemExit(f"{run_dir}: subfleet returned an unreadable record of attempts for job {job}")
+        fresh = {"job_id": job, "accepted_attempt_id": info["job"].get("accepted_attempt_id"),
+                 "attempts": [{k: a.get(k) for k in ATTEMPT_FIELDS} for a in info["attempts"]]}
     if _present(kept):
         old = None
         if os.path.isfile(kept):  # not a folder, or a pipe that would block
@@ -1387,12 +1394,14 @@ def audit_run(run_dir: Path, lanes: Path) -> dict:
     problems = [*unlisted, *problems]
     if meta.get("job_id") is not None and not isinstance(meta["job_id"], str):
         problems.append(f"the run gives {json.dumps(meta['job_id'])[:200]} as its job, not a string")
+    collected = meta.get("attempt_id")
+    if collected is not None and not isinstance(collected, str):
+        problems.append("the run gives a collected attempt id that is not a string")
     roots = sorted((t for t, v in threads.items() if v["spawned_by"] is None), key=lambda t: threads[t]["started"] or "")
     report = {"run": run_dir.name, "workdir": workdir, "threads": [], "missing": [], "flags": list(problems),
               "orphans": sorted(t for t, v in threads.items() if v["spawned_by"] and v["spawned_by"] not in threads)}
     # Which attempt each main thread was, and which one the transcript records.
     record = attempts(run_dir, meta)
-    collected = meta.get("attempt_id")
     attempt_of: dict[str, str] = {}
     main = None
     if record is not None:

@@ -373,6 +373,9 @@ def _session_problem(run_dir: Path, rec: dict) -> str | None:
     job = meta.get("job_id")
     if job is not None and not isinstance(job, str):
         return f"the run gives {json.dumps(job)[:200]} as its job, not a string"
+    collected = meta.get("attempt_id")
+    if collected is not None and not isinstance(collected, str):
+        return "the run gives a collected attempt id that is not a string"
     for key in ("flags", "missing", "orphans"):
         if rec.get(key) != []:
             return f"its {key!r} field is not an empty list"
@@ -437,7 +440,6 @@ def _session_problem(run_dir: Path, rec: dict) -> str | None:
     if check["items"] != _searches(main_items) + main_items.get("CommandExecution", 0):
         return "its check of the transcript compared another number of items than the main thread's log holds"
     roots = {tid for tid, p in parent.items() if p is None}
-    collected = meta.get("attempt_id")
     record = _json_file(run_dir / SESSIONS / "attempts.json")
     if record is ABSENT:
         if len(roots) != 1:
@@ -588,8 +590,13 @@ PREREG = ROOT / "prereg"
 
 def _keeps(folder: Path, sums: Path, proof: Path) -> bool:
     """Whether a dated folder holds the same manifest and proof as `prereg/`, byte for byte."""
-    return all((folder / p.name).is_file() and p.is_file() and (folder / p.name).read_bytes() == p.read_bytes()
-               for p in (sums, proof))
+    if folder.is_symlink() or not folder.is_dir() or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-.+", folder.name):
+        return False
+    for original in (sums, proof):
+        copy = folder / original.name
+        if copy.is_symlink() or not copy.is_file() or copy.read_bytes() != original.read_bytes():
+            return False
+    return True
 
 
 def _files(paths) -> list[Path]:
@@ -633,16 +640,20 @@ def cmd_prereg(args) -> int:
     lines = [f"{_sha256(p)}  {p.relative_to(ROOT)}" for p in files]
     PREREG.mkdir(exist_ok=True)
     sums, proof = PREREG / "SHA256SUMS", PREREG / "SHA256SUMS.ots"
+    existing = _files((sums, proof))
+    manifest = ("\n".join(lines) + "\n").encode()
+    changed = sums not in existing or sums.read_bytes() != manifest
     # The previous proof stamps the previous manifest. `ots stamp` will not overwrite it, and left in
     # place it would sit beside a manifest it does not prove, so it goes; but first a dated folder must
     # keep both, byte for byte, or the proof would survive only in git's history.
-    if proof.exists() and not any(_keeps(d, sums, proof) for d in PREREG.iterdir() if d.is_dir()):
-        raise SystemExit(f"{proof.relative_to(ROOT)} and its manifest are in no dated folder: copy both into "
-                         f"{PREREG.relative_to(ROOT)}/<date>-<name>/ and run prereg again")
-    sums.write_text("\n".join(lines) + "\n")
-    proof.unlink(missing_ok=True)
+    if changed:
+        if proof in existing and (sums not in existing or not any(_keeps(d, sums, proof) for d in PREREG.iterdir())):
+            raise SystemExit(f"{proof.relative_to(ROOT)} and its manifest are in no dated folder: copy both into "
+                             f"{PREREG.relative_to(ROOT)}/<date>-<name>/ and run prereg again")
+        proof.unlink(missing_ok=True)
+        sums.write_bytes(manifest)
     print(f"{len(lines)} files hashed into {sums.relative_to(ROOT)}")
-    if args.no_stamp:
+    if args.no_stamp or (not changed and proof in existing):
         return 0
     proc = subprocess.run(["uvx", "--from", "opentimestamps-client", "ots", "stamp", str(sums)],
                           capture_output=True, text=True)

@@ -832,7 +832,7 @@ def test_a_session_record_behind_a_link_excludes_the_run(area, graph, capsys, li
         outside = area.root / "MOCK-gone"
     place.symlink_to(outside)
     assert set(cli.accepted_runs(graph, "sha")) == {"sol-ok"}
-    assert f"excluding sol-odd: " in (err := capsys.readouterr().err) and why in err
+    assert "excluding sol-odd: " in (err := capsys.readouterr().err) and why in err
 
 
 def test_a_checkout_behind_a_link_keeps_its_records(area, graph, monkeypatch):
@@ -1150,6 +1150,15 @@ def test_with_no_attempts_on_record_the_gate_wants_the_runs_own_first_attempt(ar
     _codex_run(graph, "sol-1", session, attempts=None, collected=collected)
     assert ("sol-1" in cli.accepted_runs(graph, "sha")) is accepted
     assert accepted or "not its job's first attempt" in capsys.readouterr().err
+
+
+def test_a_malformed_collected_attempt_id_excludes_the_run(area, graph, capsys):
+    collected = ["MOCK malformed attempt"]
+    session = {**_session(), "collected_attempt": collected}
+    attempts = {**ATTEMPTS, "accepted_attempt_id": collected}
+    _codex_run(graph, "sol-1", session, attempts=attempts, collected=collected)
+    assert cli.accepted_runs(graph, "sha") == {}
+    assert "collected attempt id that is not a string" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("state", ["reserved", "starting", "running", "finalizing", "succeeded", "failed", "interrupted",
