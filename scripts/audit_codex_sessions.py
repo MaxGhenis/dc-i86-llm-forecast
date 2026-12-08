@@ -37,18 +37,18 @@ transcript is the collected attempt's alone. For each Codex run this script:
    it, syncs that to the disk and links it into place, so the copy holds the whole log or nothing, even
    when the process dies part way; the next run removes the part file such a death leaves. A kept copy
    that is not a regular file, or that this script cannot read, stops it. So does a link in
-   `codex-sessions`, before this script reads or removes anything there; a `codex-sessions` that is not a
-   folder or that this script cannot list, search or write in; a part file there that it cannot remove;
-   and an `audit.json` there that is not a regular file or that this script cannot write (a link is
-   neither: it would take the writes wherever it leads). `.gitignore` keeps the logs out of this public
-   repository; `audit.json` records each one's SHA-256;
+   `codex-sessions`, or a name there it cannot look up, before this script reads or removes anything
+   there; a `codex-sessions` that is not a folder or that this script cannot list, search or write in; a
+   part file there that it cannot remove; and an `audit.json` there that is not a regular file or that
+   this script cannot write (a link is neither: it would take the writes wherever it leads).
+   `.gitignore` keeps the logs out of this public repository; `audit.json` records each one's SHA-256;
 4. turns each log's completed items into the `codex exec --json` items `i86 audit` reads (web searches,
    shell commands, messages) and audits them with `audit.audit_transcript`, as `i86 audit` audits a
    transcript. The collected main thread's items must match its transcript's, item by item and in the
    same order, as `audit` reads their calls (a message's line can hold one) and keys their ids (numbers
    exactly). Two commands match when they match as written, or when a shell reads nothing but words from
-   each and the same words from both (`_words`); a control character other than a tab or a line feed,
-   quoted or not, keeps a command as written. The transcript may hold no other line but the thread's one
+   each and the same words from both (`_words`); an ASCII control character other than a tab or a line
+   feed, quoted or not, keeps a command as written. The transcript may hold no other line but the thread's one
    start, events of its turns that hold no call, and items that each complete with the calls they started
    with. A line that starts or updates an item may hold no call in its `message`, which `audit`
    counts there and then;
@@ -1181,8 +1181,8 @@ def _words(command: str) -> list[str] | str:
     backtick in double quotes, a backslash that continues a line, a bare `=` with nothing before it in
     its word but empty quotes (zsh expands it), a bare `=` in the first word (an assignment), a first
     word in `LEADERS` or a first word that starts with `%`, quoted or not (zsh reads a bare one as a job,
-    and bash reads either as one). So does any control character but a tab or a line feed, in quotes as
-    well: bash 3.2 reads a backslash and a DEL in double quotes otherwise."""
+    and bash reads either as one). So does any ASCII control character but a tab or a line feed, in quotes
+    as well: bash 3.2 reads a backslash and a DEL in double quotes otherwise."""
     if _CONTROL.search(command):
         return command
     words: list[str] = []
@@ -1368,9 +1368,17 @@ def audit_run(run_dir: Path, lanes: Path) -> dict:
         raise SystemExit(f"this script cannot list {run_dir / FOLDER} ({type(error).__name__}); the kept copies "
                          "are final") from None
     # What a link leads to lies outside the record, and the removal below could take the only bytes of a
-    # kept copy that leads to a file with a part file's name.
+    # kept copy that leads to a file with a part file's name. `os.path.islink` reads a name it cannot look
+    # up as no link, so a name this script cannot look up stops it here, by name, before that removal.
     for name in kept_names:
-        if os.path.islink(run_dir / FOLDER / name):
+        try:
+            link = stat.S_ISLNK(os.lstat(run_dir / FOLDER / name).st_mode)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise SystemExit(f"this script cannot look for {run_dir / FOLDER / name} "
+                             f"({type(error).__name__})") from None
+        if link:
             raise SystemExit(f"{run_dir / FOLDER / name} is a link; the kept copies are final")
     # A run of this script that died part way through a write (`_create`, `_replace`) left its part file.
     for name in kept_names:
@@ -1534,9 +1542,17 @@ def codex_runs() -> list[Path]:
 def run_folder(label: str) -> Path:
     """The folder in `runs/` a label names. A label spelled as a path to anywhere else (`a/../b`, `/a`)
     stops the script, by name: it would lead out of `runs/`, or past the look for a link, which reads the
-    last names on a path."""
+    last names on a path. So does a label that is not, letter for letter, a name `runs/` lists: a volume
+    that ignores case reads `SOL-1` as `sol-1`, and the audit would name the run `SOL-1`, which the gate
+    cannot read."""
     parts = Path(label).parts
     if len(parts) != 1 or parts[0] == ".." or "/" in parts[0]:
+        raise SystemExit(f"{label!r} names no run: give the name of a folder in {RUNS}")
+    try:
+        names = os.listdir(RUNS)
+    except OSError as error:
+        raise SystemExit(f"this script cannot list {RUNS} ({type(error).__name__})") from None
+    if parts[0] not in names:
         raise SystemExit(f"{label!r} names no run: give the name of a folder in {RUNS}")
     return RUNS / parts[0]
 

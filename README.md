@@ -278,9 +278,9 @@ The script fails a run when:
   differ from that thread's or come in another order. The script reads calls and pairs ids as
   `i86 audit` does, so a message's line can hold a call, and two ids that are numbers match only when
   they are equal. Two commands count as one call when they match as written, or when a shell reads
-  nothing but words from each and the same words from both. A control character other than a tab or a
-  line feed, quoted or not, keeps a command as written. `i86 audit` reads the transcript's own spelling,
-  so one it cannot read stays a suspect call;
+  nothing but words from each and the same words from both. An ASCII control character other than a
+  tab or a line feed, quoted or not, keeps a command as written. `i86 audit` reads the transcript's
+  own spelling, so one it cannot read stays a suspect call;
 - the transcript holds any line but the thread's one start, events of its turns that hold no call, and
   items that each complete with the calls they started with;
 - a line of the transcript that starts or updates an item holds a call in its `message`, which
@@ -318,7 +318,8 @@ account identifiers and local paths, and `.gitignore` keeps them out of this rep
 keeps a copy of each log in the run's folder and never replaces one. It stops when a kept copy
 differs from the lane's, when anything but a regular file sits in a kept copy's place, or when it
 cannot read one. It also stops when a link or anything but a folder sits where it keeps the copies,
-when that folder holds a link, or when it cannot list, search or write in that folder. Where it
+when that folder holds a link or a name it cannot look up, or when it cannot list, search or write in
+that folder. Where it
 writes `audit.json`, a link, anything but a regular file, or a file it cannot write stops it. It
 writes each file in full to a part file beside it before it gives the file its name. It links each
 copy and `attempts.json` into place only where nothing sits yet, and renames `audit.json` into
@@ -348,8 +349,8 @@ cannot read, and at a run's file it cannot look for, in a folder it may not sear
 `simulate`, `collect`, `check`, `i86 audit` and the script all stop, by name, at a `runs/` they
 cannot list, at a run folder they may not search, and at a link in place of `runs/` or of a run
 folder, since git keeps the link and not what it leads to. The script also stops, by name, at a
-collected run's `meta.json` that it cannot read as a JSON object, and at a label that does not name
-one folder in `runs/`.
+collected run's `meta.json` that it cannot read as a JSON object, and at a label that is not, letter
+for letter, the name of one folder in `runs/`.
 
 The four GPT-6.1 Sol runs left 24 threads: 18 sub-agents and six main threads, since sol-1 and sol-3
 each made a second attempt after the first stopped with "Selected model is at capacity". Together

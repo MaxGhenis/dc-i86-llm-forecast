@@ -784,6 +784,16 @@ def test_a_label_may_spell_a_run_folders_name_as_a_path_to_it_from_runs(area, la
     assert (run / "codex-sessions" / "audit.json").is_file()
 
 
+def test_a_label_that_matches_a_run_folders_name_only_when_case_is_ignored_names_no_run(area):
+    """Review 12: on a volume that ignores case, `SOL-1` audited `runs/sol-1` and wrote a record that
+    names the run `SOL-1`, which the gate cannot read. A label must be a name as `runs/` lists it."""
+    lanes, run, workdir = area
+    add_parent(lanes, workdir, spawned=())
+    with pytest.raises(SystemExit, match="names no run"):
+        acs.main(["SOL-1", "--lanes", str(lanes)])
+    assert not (run / "codex-sessions").exists()
+
+
 def test_a_link_among_the_runs_stops_the_script_with_no_labels(area):
     lanes, run, workdir = area
     (run.parent / "MOCK-link").symlink_to(run)
@@ -839,6 +849,27 @@ def test_a_kept_file_this_script_cannot_look_up_stops_the_audit(area, tmp_path, 
     with pytest.raises(SystemExit, match=rf"this script cannot look for .*/{re.escape(name)} \(OSError\)"):
         acs.audit_run(deep, lanes)
     assert sorted(os.listdir(deep)) == before
+
+
+def test_a_kept_name_this_script_cannot_look_up_stops_the_audit_before_it_removes_a_part_file(area, tmp_path):
+    """Review 12: `os.path.islink` reads a name it cannot look up as no link, so such a link passed the
+    audit's look for links, and the removal after it took the part file the link led to. Here the link's
+    path runs past the system's limit and the part file's path fits."""
+    lanes, run, workdir = area
+    add_parent(lanes, workdir, spawned=())
+    assert acs.main(["sol-1", "--lanes", str(lanes)]) == 0
+    log, part = "rollout-MOCK-parent.jsonl", ".audit-MOCKMOCK.part"
+    (run / "codex-sessions" / log).rename(run / "codex-sessions" / part)
+    (run / "codex-sessions" / log).symlink_to(part)
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    deep = a_folder_whose_path_takes(tmp_path / "MOCK-deep", limit - 23 - len("/sol-1/codex-sessions")) / "sol-1"
+    run.rename(deep)
+    folder = deep / "codex-sessions"
+    assert len(os.fsencode(folder / part)) < limit <= len(os.fsencode(folder / log))
+    before = sorted(os.listdir(folder))
+    with pytest.raises(SystemExit, match=rf"this script cannot look for .*/{re.escape(log)} \(OSError\)"):
+        acs.audit_run(deep, lanes)
+    assert sorted(os.listdir(folder)) == before
 
 
 def test_a_link_counts_as_something_there_wherever_it_leads(tmp_path):
