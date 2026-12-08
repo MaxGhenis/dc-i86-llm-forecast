@@ -264,7 +264,7 @@ The script fails a run when:
   script counts an attempt as started when subfleet's record gives it a session, a start time, an
   outcome class other than `unknown`, or the state `starting`, `running`, `finalizing` or `succeeded`;
 - subfleet has no attempts on record and the run collected anything but its own job's first attempt;
-- the run gives as its job anything but a string;
+- the run gives as its job, or as the attempt it collected, anything but a string;
 - subfleet's record of the attempts names another job, skips an attempt, gives two attempts one
   session, or gives an attempt a sub-agent's thread as its session;
 - a thread descends from no main thread;
@@ -349,8 +349,9 @@ cannot read, and at a run's file it cannot look for, in a folder it may not sear
 `simulate`, `collect`, `check`, `i86 audit` and the script all stop, by name, at a `runs/` they
 cannot list, at a run folder they may not search, and at a link in place of `runs/` or of a run
 folder, since git keeps the link and not what it leads to. The script also stops, by name, at a
-collected run's `meta.json` that it cannot read as a JSON object, and at a label that is not, letter
-for letter, the name of one folder in `runs/`.
+collected run's `meta.json` that it cannot read as a JSON object, at a label that is not, letter for
+letter, the name of one folder in `runs/`, and at a record from subfleet that holds no job and list of
+attempts.
 
 The four GPT-6.1 Sol runs left 24 threads: 18 sub-agents and six main threads, since sol-1 and sol-3
 each made a second attempt after the first stopped with "Selected model is at capacity". Together

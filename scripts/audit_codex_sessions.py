@@ -537,8 +537,8 @@ def subfleet_record(job_id: str) -> dict | None:
 def attempts(run_dir: Path, meta: dict) -> dict | None:
     """The run's subfleet attempts: the copy kept in `attempts.json`, or subfleet's record, kept there.
     A kept copy is final: one that is not a regular file of JSON holding a record of attempts (nested
-    at most `DEPTH` levels), or a different record from subfleet, stops the audit. None for a run with
-    no job, or none on record."""
+    at most `DEPTH` levels), or a different record from subfleet, stops the audit. So does a record from
+    subfleet that holds no job and list of attempts. None for a run with no job, or none on record."""
     kept = run_dir / FOLDER / "attempts.json"
     job = meta.get("job_id")
     info = subfleet_record(job) if job and isinstance(job, str) else None
