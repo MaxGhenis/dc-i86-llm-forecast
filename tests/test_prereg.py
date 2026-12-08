@@ -286,6 +286,26 @@ def test_an_unchanged_manifest_keeps_its_proof(tmp_path, monkeypatch, no_stamp):
     assert (prereg / "SHA256SUMS").read_bytes() == manifest
 
 
+def test_an_unchanged_manifest_without_a_proof_gets_one(tmp_path, monkeypatch):
+    """`prereg --no-stamp` leaves a manifest with no proof; `prereg` then stamps it, though it is the same."""
+    prereg = area(tmp_path, monkeypatch, dated=False)
+    (prereg / "SHA256SUMS.ots").unlink()
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=True)) == 0
+    manifest = (prereg / "SHA256SUMS").read_bytes()
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        (prereg / "SHA256SUMS.ots").write_text("MOCK NEW PROOF\n")
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=False)) == 0
+    [cmd] = calls
+    assert cmd[-2:] == ["stamp", str(prereg / "SHA256SUMS")]
+    assert (prereg / "SHA256SUMS").read_bytes() == manifest
+
+
 @pytest.mark.parametrize("entry", ["undated", "folder link", "manifest link", "proof link"])
 def test_a_proof_archive_needs_a_dated_folder_and_regular_copies(tmp_path, monkeypatch, entry):
     prereg = area(tmp_path, monkeypatch)
@@ -335,6 +355,18 @@ def test_a_proof_no_dated_folder_keeps_stops_prereg(tmp_path, monkeypatch, folde
     with pytest.raises(SystemExit, match="in no dated folder"):
         cli.cmd_prereg(argparse.Namespace(no_stamp=True))
     assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
+    assert (prereg / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
+
+
+def test_a_proof_without_its_manifest_stops_prereg(tmp_path, monkeypatch):
+    """With no manifest beside it, nothing says which manifest the proof stamps, so no dated folder can
+    show that it keeps the pair. `prereg` stops by name, though a dated folder holds the same proof."""
+    prereg = area(tmp_path, monkeypatch)
+    (prereg / "SHA256SUMS").unlink()
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no stamp")))
+    with pytest.raises(SystemExit, match="in no dated folder"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=True))
+    assert not (prereg / "SHA256SUMS").exists()
     assert (prereg / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
 
 

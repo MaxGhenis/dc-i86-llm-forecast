@@ -2003,6 +2003,16 @@ def test_normalizing_a_noncanonical_work_directory_does_not_claim_siblings(tmp_p
     assert acs.find_threads([log], workdir) == ({}, [])
 
 
+def test_a_session_below_the_work_directory_in_another_case_and_spelling_is_flagged(tmp_path):
+    """A disk that ignores case reads `/MOCK/./sol-1/child` as a folder in `/MOCK/Sol-1`. Neither path, as
+    written, holds the other, so only the normal form, compared without case, shows the session is below
+    the work directory."""
+    log = write_log(tmp_path, "rollout-MOCK-below.jsonl", root_meta("/MOCK/./sol-1/child"))
+    assert acs.find_threads([log], "/MOCK/Sol-1") == ({}, [
+        "rollout-MOCK-below.jsonl: a session in /MOCK/./sol-1/child, a path that names the work directory "
+        "but is another"])
+
+
 @pytest.mark.parametrize("kind, why", [
     ("a folder", "not a regular file"), ("a pipe", "not a regular file"), ("a link to nothing", "not a regular file"),
     ("a link in a loop", "not a regular file"),
@@ -2404,16 +2414,38 @@ def test_the_kept_attempts_are_final(area, monkeypatch):
         acs.audit_run(run, lanes)
 
 
-@pytest.mark.parametrize("field, value", [("job", "MOCK malformed job"), ("attempts", ["MOCK malformed attempt"])])
+@pytest.mark.parametrize("field, value", [
+    ("job", "MOCK malformed job"), ("attempts", ["MOCK malformed attempt"]), ("attempts", None), ("attempts", {})],
+    ids=["a job that is not an object", "an attempt that is not an object", "no attempts", "attempts in an object"])
 def test_a_malformed_subfleet_record_is_rejected_before_it_is_kept(area, monkeypatch, field, value):
+    """A list adds its items to the record's attempts; any other value takes the field's place."""
     lanes, run, workdir = area
     attempt = f"{JOB}/a1"
     record = with_record(monkeypatch, run, [(attempt, PARENT, "succeeded")], accepted=attempt, collected=attempt)
-    record[field] = record["attempts"] + value if field == "attempts" else value
+    record[field] = record["attempts"] + value if isinstance(value, list) else value
     add_parent(lanes, workdir, spawned=())
     with pytest.raises(SystemExit, match="subfleet returned an unreadable record of attempts"):
         acs.audit_run(run, lanes)
     assert not (run / "codex-sessions" / "attempts.json").exists()
+
+
+@pytest.mark.parametrize("on_record", [True, False], ids=["attempts on record", "no attempts on record"])
+@pytest.mark.parametrize("collected", [[f"{JOB}/a1"], {"MOCK": f"{JOB}/a1"}, 1], ids=repr)
+def test_a_collected_attempt_id_that_is_not_a_string_fails_the_run_by_name(area, monkeypatch, collected, on_record):
+    """Other flags fail such a run too, but none of them says why. The gate leaves the run out as well
+    (`test_runs.py`), and `area` checks that it reads this audit as the script does."""
+    lanes, run, workdir = area
+    if on_record:
+        attempt = f"{JOB}/a1"
+        with_record(monkeypatch, run, [(attempt, PARENT, "succeeded")], accepted=attempt, collected=collected)
+    else:
+        monkeypatch.setattr(acs, "subfleet_record", lambda job: None)
+        meta = json.loads((run / "meta.json").read_text())
+        (run / "meta.json").write_text(json.dumps({**meta, "attempt_id": collected}))
+    add_parent(lanes, workdir, spawned=())
+    report = acs.audit_run(run, lanes)
+    assert "the run gives a collected attempt id that is not a string" in report["flags"]
+    assert not report["passed"]
 
 
 @pytest.mark.parametrize("case, flag", [
