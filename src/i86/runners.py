@@ -48,6 +48,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -175,11 +176,28 @@ def exists(path: Path) -> bool:
     return True
 
 
+def is_link(path: Path) -> bool:
+    """Whether a link sits at `path`, read with `os.lstat`; False when nothing is there (`NOTHING_THERE`).
+    `os.path.islink`, and `Path.is_symlink` from Python 3.14, read a name they cannot look up as no link:
+    one in a folder this may not search, behind an ACL that denies reading its attributes, or past the
+    system's path limit. This raises that name's OSError instead, for the caller to stop at."""
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except OSError as error:
+        if error.errno in NOTHING_THERE:
+            return False
+        raise
+
+
 def not_a_link(path: Path) -> Path:
-    """`path`, unless a link sits there, which stops the command, by name. What a link leads to lies
-    outside `runs/`: a command would read a run git does not hold, and the audit script would write
-    there."""
-    if os.path.islink(path):
+    """`path`, unless a link sits there, or a name this cannot look up (`is_link`), which stops the
+    command, by name. What a link leads to lies outside `runs/`: a command would read a run git does
+    not hold, and the audit script would write there."""
+    try:
+        link = is_link(path)
+    except OSError as error:
+        raise SystemExit(f"cannot look for {path} ({type(error).__name__})") from None
+    if link:
         raise SystemExit(f"{path} is a link, not a folder of runs or a run's own folder")
     return path
 

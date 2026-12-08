@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import audit, graph as graph_mod, prompt, report, runners
@@ -217,9 +218,13 @@ def _nests_deeper_than(value, levels: int) -> bool:
 def _json_file(path: Path):
     """The JSON value a file holds; ABSENT if nothing is at `path`; UNREADABLE if a link sits at `path` or
     at its folder (git keeps the link and not what it leads to), if this check cannot tell what is there
-    (in a folder it may not search), or if what is there is not a regular file (a folder, or a pipe that
-    would block), cannot be read or decoded, does not parse, or nests more than DEPTH levels."""
-    if os.path.islink(path) or os.path.islink(path.parent):
+    (in a folder it may not search, or a name `runners.is_link` cannot look up), or if what is there is
+    not a regular file (a folder, or a pipe that would block), cannot be read or decoded, does not parse,
+    or nests more than DEPTH levels."""
+    try:
+        if runners.is_link(path) or runners.is_link(path.parent):
+            return UNREADABLE
+    except OSError:
         return UNREADABLE
     try:
         os.lstat(path)
@@ -588,15 +593,59 @@ def cmd_simulate(args) -> int:
 PREREG = ROOT / "prereg"
 
 
+# An OpenTimestamps proof of version 1 that starts from a file's SHA-256: its magic bytes, the version and
+# the SHA-256 operation. The stamped file's digest follows.
+OTS_HEADER = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94\x01\x08"
+
+
 def _keeps(folder: Path, sums: Path, proof: Path) -> bool:
-    """Whether a dated folder holds the same manifest and proof as `prereg/`, byte for byte."""
-    if folder.is_symlink() or not folder.is_dir() or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-.+", folder.name):
-        return False
-    for original in (sums, proof):
-        copy = folder / original.name
-        if copy.is_symlink() or not copy.is_file() or copy.read_bytes() != original.read_bytes():
+    """Whether a dated folder holds the same manifest and proof as `prereg/`, byte for byte, as regular
+    files. A link, or a name `runners.is_link` cannot look up, in place of the folder or of a copy, is
+    not a copy that git keeps."""
+    try:
+        if (runners.is_link(folder) or not folder.is_dir()
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-.+", folder.name)):
             return False
+        for original in (sums, proof):
+            copy = folder / original.name
+            if runners.is_link(copy) or not copy.is_file() or copy.read_bytes() != original.read_bytes():
+                return False
+    except OSError:
+        return False
     return True
+
+
+def _stamps(proof: Path, manifest: bytes) -> bool:
+    """Whether the proof stamps this manifest: it starts with `OTS_HEADER` and the manifest's SHA-256. A
+    proof prereg cannot read stops it, by name."""
+    try:
+        data = proof.read_bytes()
+    except OSError as error:
+        raise SystemExit(f"prereg cannot read {proof.relative_to(ROOT)} ({type(error).__name__})") from None
+    return data[:len(OTS_HEADER)] == OTS_HEADER and data[len(OTS_HEADER):len(OTS_HEADER) + 32] == (
+        hashlib.sha256(manifest).digest())
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    """Write `data` to a new file beside `path` and rename it over `path`. A hard link to the old file,
+    such as a dated folder's copy made with `ln`, keeps the old bytes, which writing in place would
+    change. A write that fails stops prereg, by name, and leaves no part file."""
+    part = None
+    try:
+        fd, part = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(part, 0o644)
+        os.replace(part, path)
+    except BaseException as error:
+        if part is not None:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
+        if isinstance(error, OSError):
+            raise SystemExit(f"prereg cannot write {path.relative_to(ROOT)} ({type(error).__name__})") from None
+        raise
 
 
 def _files(paths) -> list[Path]:
@@ -606,7 +655,11 @@ def _files(paths) -> list[Path]:
     not search), which could hold a file it would otherwise leave out."""
     present = []
     for p in paths:
-        if os.path.islink(p.parent):
+        try:
+            parent_is_a_link = runners.is_link(p.parent)
+        except OSError as error:
+            raise SystemExit(f"prereg cannot read {p.parent.relative_to(ROOT)} ({type(error).__name__})") from None
+        if parent_is_a_link:
             raise SystemExit(f"{p.parent.relative_to(ROOT)} is a link, so prereg cannot hash what it leads to")
         try:
             os.lstat(p)
@@ -646,12 +699,20 @@ def cmd_prereg(args) -> int:
     # The previous proof stamps the previous manifest. `ots stamp` will not overwrite it, and left in
     # place it would sit beside a manifest it does not prove, so it goes; but first a dated folder must
     # keep both, byte for byte, or the proof would survive only in git's history.
+    if changed and proof in existing and sums not in existing:
+        raise SystemExit(f"{proof.relative_to(ROOT)} has no manifest beside it: restore "
+                         f"{sums.relative_to(ROOT)}, from git or from the dated folder that keeps both, and run "
+                         "prereg again")
     if changed:
-        if proof in existing and (sums not in existing or not any(_keeps(d, sums, proof) for d in PREREG.iterdir())):
+        if proof in existing and not any(_keeps(d, sums, proof) for d in PREREG.iterdir()):
             raise SystemExit(f"{proof.relative_to(ROOT)} and its manifest are in no dated folder: copy both into "
                              f"{PREREG.relative_to(ROOT)}/<date>-<name>/ and run prereg again")
         proof.unlink(missing_ok=True)
-        sums.write_bytes(manifest)
+        _write_new(sums, manifest)
+    elif proof in existing and not _stamps(proof, manifest):
+        raise SystemExit(f"{proof.relative_to(ROOT)} does not stamp {sums.relative_to(ROOT)}: copy it and the "
+                         f"manifest it stamps into {PREREG.relative_to(ROOT)}/<date>-<name>/, remove it, and run "
+                         "prereg again")
     print(f"{len(lines)} files hashed into {sums.relative_to(ROOT)}")
     if args.no_stamp or (not changed and proof in existing):
         return 0

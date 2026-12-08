@@ -2424,9 +2424,49 @@ def test_a_malformed_subfleet_record_is_rejected_before_it_is_kept(area, monkeyp
     record = with_record(monkeypatch, run, [(attempt, PARENT, "succeeded")], accepted=attempt, collected=attempt)
     record[field] = record["attempts"] + value if isinstance(value, list) else value
     add_parent(lanes, workdir, spawned=())
-    with pytest.raises(SystemExit, match="subfleet returned an unreadable record of attempts"):
+    with pytest.raises(SystemExit, match="subfleet returned an unreadable record of attempts") as stop:
+        acs.audit_run(run, lanes)
+    assert "daemon" not in str(stop.value)
+    assert not (run / "codex-sessions" / "attempts.json").exists()
+
+
+def test_the_record_subfleet_prints_with_its_daemon_down_stops_the_script_and_says_so(area, monkeypatch):
+    """Review 13: with its daemon down, `subfleet runs show` prints the job's fields at the top, the
+    attempts beside them and `offline`, with no `job` object. A copy kept from it would be final."""
+    lanes, run, workdir = area
+    attempt = f"{JOB}/a1"
+    record = with_record(monkeypatch, run, [(attempt, PARENT, "succeeded")], accepted=attempt, collected=attempt)
+    offline = {"job_id": JOB, "accepted_attempt_id": attempt, "attempts": record["attempts"], "offline": True}
+    monkeypatch.setattr(acs, "subfleet_record", lambda job: offline)
+    add_parent(lanes, workdir, spawned=())
+    with pytest.raises(SystemExit, match="its daemon is down.*audit again once the daemon is up"):
         acs.audit_run(run, lanes)
     assert not (run / "codex-sessions" / "attempts.json").exists()
+
+
+@pytest.mark.parametrize("linked", ["the run", "runs"])
+def test_a_link_in_place_of_a_run_or_of_runs_the_script_cannot_look_up_stops_it_before_it_writes(area, monkeypatch,
+                                                                                                  linked):
+    """Review 13: `os.path.islink` reads a link whose attributes the script may not read as no link, and
+    the script wrote its records wherever the link led."""
+    lanes, run, workdir = area
+    add_parent(lanes, workdir, spawned=())
+    place = run if linked == "the run" else run.parent
+    outside = place.with_name("MOCK-outside")
+    place.rename(outside)
+    place.symlink_to(outside)
+    lstat = os.lstat
+
+    def refuse(path, *args, **kwargs):  # as an ACL that denies reading the link's attributes
+        if os.fspath(path) == os.fspath(place):
+            raise PermissionError(13, "MOCK denied", os.fspath(path))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", refuse)
+    before = sorted(str(p) for p in outside.rglob("*"))
+    with pytest.raises(SystemExit, match=rf"cannot look for {re.escape(str(place))} \(PermissionError\)"):
+        acs.audit_run(run, lanes)
+    assert sorted(str(p) for p in outside.rglob("*")) == before
 
 
 @pytest.mark.parametrize("on_record", [True, False], ids=["attempts on record", "no attempts on record"])

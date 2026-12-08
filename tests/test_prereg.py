@@ -3,6 +3,7 @@ instead of leaving it beside a manifest it does not prove, once a dated folder k
 in a temporary root."""
 
 import argparse
+import hashlib
 import os
 import re
 
@@ -29,6 +30,31 @@ def area(tmp_path, monkeypatch, dated=True):
     monkeypatch.setattr(cli, "PREREG", prereg)
     monkeypatch.setattr(runners, "RUNS", tmp_path / "runs")
     return prereg
+
+
+def cannot_look_up(monkeypatch, place):
+    """Looking up `place` itself fails, as an ACL that denies reading a link's attributes makes it fail,
+    while reads through the link still work. `os.path.islink` then reads the link as none, and so does
+    `Path.is_symlink` from Python 3.14; before 3.14 it raises (it calls `os.stat` without following)."""
+    lstat, stat_ = os.lstat, os.stat
+
+    def refuse_lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(place):
+            raise PermissionError(13, "MOCK denied", os.fspath(path))
+        return lstat(path, *args, **kwargs)
+
+    def refuse_stat(path, *args, follow_symlinks=True, **kwargs):
+        if os.fspath(path) == os.fspath(place) and not follow_symlinks:
+            raise PermissionError(13, "MOCK denied", os.fspath(path))
+        return stat_(path, *args, follow_symlinks=follow_symlinks, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", refuse_lstat)
+    monkeypatch.setattr(os, "stat", refuse_stat)
+
+
+def ots(manifest: bytes) -> bytes:
+    """A MOCK proof of `manifest`: OpenTimestamps' header and the manifest's SHA-256, with no attestation."""
+    return cli.OTS_HEADER + hashlib.sha256(manifest).digest() + b"MOCK PROOF"
 
 
 def test_a_new_manifest_gets_a_new_proof(tmp_path, monkeypatch):
@@ -278,12 +304,41 @@ def test_an_unchanged_manifest_keeps_its_proof(tmp_path, monkeypatch, no_stamp):
     proof = prereg / "SHA256SUMS.ots"
     proof.unlink()
     assert cli.cmd_prereg(argparse.Namespace(no_stamp=True)) == 0
-    proof.write_bytes(b"MOCK PROOF")
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("the manifest is already stamped"))
     manifest = (prereg / "SHA256SUMS").read_bytes()
+    proof.write_bytes(ots(manifest))
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("the manifest is already stamped"))
     assert cli.cmd_prereg(argparse.Namespace(no_stamp=no_stamp)) == 0
-    assert proof.read_bytes() == b"MOCK PROOF"
+    assert proof.read_bytes() == ots(manifest)
     assert (prereg / "SHA256SUMS").read_bytes() == manifest
+
+
+@pytest.mark.parametrize("no_stamp", [True, False])
+@pytest.mark.parametrize("kind", ["not a proof", "another manifest's proof", "its digest after another header"])
+def test_an_unchanged_manifest_beside_a_proof_of_another_manifest_stops_prereg(tmp_path, monkeypatch, no_stamp, kind):
+    """Review 13: a merge can bring back the manifest from one side and the proof from the other. prereg
+    kept such a proof, which proves nothing about the manifest beside it."""
+    prereg = area(tmp_path, monkeypatch, dated=False)
+    proof = prereg / "SHA256SUMS.ots"
+    proof.unlink()
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=True)) == 0
+    manifest = (prereg / "SHA256SUMS").read_bytes()
+    header = len(cli.OTS_HEADER)
+    proof.write_bytes({"not a proof": b"MOCK not a proof", "another manifest's proof": ots(b"MOCK OTHER MANIFEST\n"),
+                       "its digest after another header": b"M" * header + ots(manifest)[header:]}[kind])
+    before = proof.read_bytes()
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("no stamp"))
+    with pytest.raises(SystemExit, match="prereg/SHA256SUMS.ots does not stamp prereg/SHA256SUMS"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=no_stamp))
+    assert proof.read_bytes() == before
+    assert (prereg / "SHA256SUMS").read_bytes() == manifest
+
+
+def test_each_kept_proof_stamps_its_manifest():
+    """The check above reads OpenTimestamps' format. Each proof in this repository passes it."""
+    proofs = sorted((cli.ROOT / "prereg").rglob("SHA256SUMS.ots"))
+    assert len(proofs) >= 2
+    for proof in proofs:
+        assert cli._stamps(proof, proof.with_name("SHA256SUMS").read_bytes()), proof
 
 
 def test_an_unchanged_manifest_without_a_proof_gets_one(tmp_path, monkeypatch):
@@ -306,23 +361,79 @@ def test_an_unchanged_manifest_without_a_proof_gets_one(tmp_path, monkeypatch):
     assert (prereg / "SHA256SUMS").read_bytes() == manifest
 
 
-@pytest.mark.parametrize("entry", ["undated", "folder link", "manifest link", "proof link"])
+@pytest.mark.parametrize("entry", ["undated", "folder link", "manifest link", "proof link",
+                                   "folder link it cannot look up", "proof link it cannot look up"])
 def test_a_proof_archive_needs_a_dated_folder_and_regular_copies(tmp_path, monkeypatch, entry):
+    """Review 13: on Python 3.14 `Path.is_symlink` read a link it cannot look up as no link, and prereg
+    then removed the only proof outside the link; before 3.14 it raised `PermissionError`."""
     prereg = area(tmp_path, monkeypatch)
     archive = prereg / "2026-01-01-MOCK"
     if entry == "undated":
         archive.rename(prereg / "MOCK")
-    elif entry == "folder link":
+    elif entry.startswith("folder link"):
         outside = archive.rename(tmp_path / "MOCK-outside")
         archive.symlink_to(outside)
     else:
         name = "SHA256SUMS" if entry == "manifest link" else "SHA256SUMS.ots"
         outside = (archive / name).rename(tmp_path / name)
         (archive / name).symlink_to(outside)
+    if entry.endswith("cannot look up"):
+        cannot_look_up(monkeypatch, archive if entry.startswith("folder") else archive / "SHA256SUMS.ots")
     with pytest.raises(SystemExit, match="in no dated folder"):
         cli.cmd_prereg(argparse.Namespace(no_stamp=True))
     assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
     assert (prereg / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
+
+
+@pytest.mark.parametrize("linked", [("SHA256SUMS",), ("SHA256SUMS", "SHA256SUMS.ots")], ids=["manifest", "both"])
+def test_a_dated_copy_made_with_ln_keeps_the_old_manifest(tmp_path, monkeypatch, linked):
+    """Review 13: a hard link is a regular file, so `_keeps` accepts it, and prereg wrote the new manifest
+    into the file the dated folder shares. It now writes a new file and renames it into place."""
+    prereg = area(tmp_path, monkeypatch)
+    archive = prereg / "2026-01-01-MOCK"
+    for name in linked:
+        (archive / name).unlink()
+        os.link(prereg / name, archive / name)
+    assert cli.cmd_prereg(argparse.Namespace(no_stamp=True)) == 0
+    assert (archive / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
+    assert (archive / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
+    assert "graph/graph.yaml" in (prereg / "SHA256SUMS").read_text()
+    assert sorted(p.name for p in prereg.iterdir()) == ["2026-01-01-MOCK", "SHA256SUMS"]
+    assert os.stat(prereg / "SHA256SUMS").st_mode & 0o777 == 0o644
+
+
+def test_a_manifest_prereg_cannot_put_in_place_stops_it_and_leaves_no_part_file(tmp_path, monkeypatch):
+    prereg = area(tmp_path, monkeypatch)
+
+    def refuse(src, dst, *args, **kwargs):
+        raise PermissionError(13, "MOCK denied", os.fspath(dst))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(SystemExit, match=r"prereg cannot write prereg/SHA256SUMS \(PermissionError\)"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=True))
+    assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
+    assert sorted(p.name for p in prereg.iterdir()) == ["2026-01-01-MOCK", "SHA256SUMS"]
+    assert (prereg / "2026-01-01-MOCK" / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"
+
+
+@pytest.mark.parametrize("linked", ["codex-sessions", "the run", "runs"])
+def test_a_link_prereg_cannot_look_up_stops_it(tmp_path, monkeypatch, linked):
+    """Review 13: `os.path.islink` reads a link whose attributes prereg may not read as no link, so prereg
+    hashed records outside `runs/`. Now it stops, by name, before it writes."""
+    prereg = area(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no stamp")))
+    run = tmp_path / "runs" / "sol-1"
+    (run / "codex-sessions").mkdir(parents=True)
+    (run / "meta.json").write_text("MOCK meta\n")
+    (run / "codex-sessions" / "audit.json").write_text("{}\n")
+    place = {"codex-sessions": run / "codex-sessions", "the run": run, "runs": run.parent}[linked]
+    place.rename(place.with_name("MOCK-outside"))
+    place.symlink_to(place.with_name("MOCK-outside"))
+    cannot_look_up(monkeypatch, place)
+    where = "prereg cannot read runs/sol-1/codex-sessions" if linked == "codex-sessions" else f"cannot look for {place}"
+    with pytest.raises(SystemExit, match=rf"{re.escape(where)} \(PermissionError\)"):
+        cli.cmd_prereg(argparse.Namespace(no_stamp=True))
+    assert (prereg / "SHA256SUMS").read_text() == "MOCK OLD MANIFEST\n"
 
 
 def test_prereg_cannot_replace_a_manifest_if_removing_its_old_proof_fails(tmp_path, monkeypatch):
@@ -360,11 +471,12 @@ def test_a_proof_no_dated_folder_keeps_stops_prereg(tmp_path, monkeypatch, folde
 
 def test_a_proof_without_its_manifest_stops_prereg(tmp_path, monkeypatch):
     """With no manifest beside it, nothing says which manifest the proof stamps, so no dated folder can
-    show that it keeps the pair. `prereg` stops by name, though a dated folder holds the same proof."""
+    show that it keeps the pair. `prereg` stops by name, though a dated folder holds the same proof, and
+    says to restore the manifest (review 13: it said to copy both, and there was no manifest to copy)."""
     prereg = area(tmp_path, monkeypatch)
     (prereg / "SHA256SUMS").unlink()
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no stamp")))
-    with pytest.raises(SystemExit, match="in no dated folder"):
+    with pytest.raises(SystemExit, match="prereg/SHA256SUMS.ots has no manifest beside it: restore prereg/SHA256SUMS"):
         cli.cmd_prereg(argparse.Namespace(no_stamp=True))
     assert not (prereg / "SHA256SUMS").exists()
     assert (prereg / "SHA256SUMS.ots").read_text() == "MOCK OLD PROOF\n"

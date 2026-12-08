@@ -5,6 +5,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,26 @@ from i86 import cli, report, runners
 from i86.response import parse
 from i86.summarize import pool
 from mock import MOCK_response
+
+
+def _cannot_look_up(monkeypatch, place):
+    """Looking up `place` itself fails, as an ACL that denies reading a link's attributes makes it fail,
+    while reads through the link still work. `os.path.islink` then reads the link as none, and so does
+    `Path.is_symlink` from Python 3.14; before 3.14 it raises (it calls `os.stat` without following)."""
+    lstat, stat_ = os.lstat, os.stat
+
+    def refuse_lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(place):
+            raise PermissionError(13, "MOCK denied", os.fspath(path))
+        return lstat(path, *args, **kwargs)
+
+    def refuse_stat(path, *args, follow_symlinks=True, **kwargs):
+        if os.fspath(path) == os.fspath(place) and not follow_symlinks:
+            raise PermissionError(13, "MOCK denied", os.fspath(path))
+        return stat_(path, *args, follow_symlinks=follow_symlinks, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", refuse_lstat)
+    monkeypatch.setattr(os, "stat", refuse_stat)
 
 
 @pytest.fixture
@@ -833,6 +854,41 @@ def test_a_session_record_behind_a_link_excludes_the_run(area, graph, capsys, li
     place.symlink_to(outside)
     assert set(cli.accepted_runs(graph, "sha")) == {"sol-ok"}
     assert "excluding sol-odd: " in (err := capsys.readouterr().err) and why in err
+
+
+@pytest.mark.parametrize("linked", ["codex-sessions", "the run", "runs"])
+def test_a_link_the_gate_cannot_look_up_excludes_the_run_or_stops_simulate(area, graph, monkeypatch, capsys, linked):
+    """Review 13: `os.path.islink` reads a link whose attributes this may not read as no link, so the
+    gate pooled a run whose records lay outside `runs/`. Now a name it cannot look up counts as a link at
+    `codex-sessions`, and stops `simulate`, by name, in place of a run or of `runs/`."""
+    _codex_run(graph, "sol-odd", _session())
+    _codex_run(graph, "sol-ok", _session())
+    place = {"codex-sessions": runners.RUNS / "sol-odd" / "codex-sessions", "the run": runners.RUNS / "sol-odd",
+             "runs": runners.RUNS}[linked]
+    outside = area.root / "MOCK-outside"
+    place.rename(outside)
+    place.symlink_to(outside)
+    _cannot_look_up(monkeypatch, place)
+    if linked == "codex-sessions":
+        assert set(cli.accepted_runs(graph, "sha")) == {"sol-ok"}
+        assert "excluding sol-odd: no readable audit of its session logs" in capsys.readouterr().err
+    else:
+        with pytest.raises(SystemExit, match=rf"cannot look for {re.escape(str(place))} \(PermissionError\)"):
+            cli.accepted_runs(graph, "sha")
+
+
+def test_is_link_stops_at_a_name_it_cannot_look_up(tmp_path):
+    """A name longer than a file system allows is one that `os.path.islink` reads as no link."""
+    (tmp_path / "MOCK-file").write_text("MOCK\n")
+    (tmp_path / "MOCK-link").symlink_to(tmp_path / "MOCK-gone")
+    assert runners.is_link(tmp_path / "MOCK-link") and not runners.is_link(tmp_path / "MOCK-file")
+    assert not runners.is_link(tmp_path / "MOCK-gone") and not runners.is_link(tmp_path / "MOCK-file" / "MOCK")
+    too_long = tmp_path / ("M" * 300)
+    assert not os.path.islink(too_long)
+    with pytest.raises(OSError):
+        runners.is_link(too_long)
+    with pytest.raises(SystemExit, match="cannot look for .* \\(OSError\\)"):
+        runners.not_a_link(too_long)
 
 
 def test_a_checkout_behind_a_link_keeps_its_records(area, graph, monkeypatch):

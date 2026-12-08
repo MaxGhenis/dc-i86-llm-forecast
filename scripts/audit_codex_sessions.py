@@ -546,7 +546,11 @@ def attempts(run_dir: Path, meta: dict) -> dict | None:
     if info is not None:
         if not (isinstance(info, dict) and isinstance(info.get("job"), dict)
                 and isinstance(info.get("attempts"), list) and all(isinstance(a, dict) for a in info["attempts"])):
-            raise SystemExit(f"{run_dir}: subfleet returned an unreadable record of attempts for job {job}")
+            # With its daemon down, `subfleet runs show` reads its store and prints a record of another
+            # shape, marked `offline`. A copy kept from it would be final, so the script keeps none.
+            why = ("; its daemon is down, so it read its store, whose record has another shape: audit again once "
+                   "the daemon is up") if isinstance(info, dict) and info.get("offline") is True else ""
+            raise SystemExit(f"{run_dir}: subfleet returned an unreadable record of attempts for job {job}{why}")
         fresh = {"job_id": job, "accepted_attempt_id": info["job"].get("accepted_attempt_id"),
                  "attempts": [{k: a.get(k) for k in ATTEMPT_FIELDS} for a in info["attempts"]]}
     if _present(kept):

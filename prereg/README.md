@@ -5,9 +5,10 @@ context files, every run's `meta.json`, `response.md`, `response.json`, `audit.j
 `transcript.jsonl`, a Codex run's `codex-sessions/audit.json` and `attempts.json`, and the files at
 the top of `outputs/` (not the charts). It then stamps the manifest with OpenTimestamps.
 Each dated folder keeps one manifest and its proof. `SHA256SUMS` and `SHA256SUMS.ots` at the top are
-the latest. When `prereg` writes the same manifest again, it keeps the proof. Before it replaces a
-stamped manifest, copy both files into a `YYYY-MM-DD-name/` folder as regular files; `prereg` stops
-until one holds them.
+the latest. When `prereg` writes the same manifest again, it keeps the proof, and it stops if the
+proof stamps another manifest. Before it replaces a stamped manifest, copy both files into a
+`YYYY-MM-DD-name/` folder as regular files; `prereg` stops until one holds them. It writes each new
+manifest as a new file, so a copy made with `ln` keeps the old bytes.
 
 | Folder | Written | Covers | Bitcoin blocks |
 |---|---|---|---|
